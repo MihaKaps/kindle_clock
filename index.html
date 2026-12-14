@@ -63,7 +63,12 @@
   Default: with a location in the URL, try direct first and fall back to the file.
            Without one, use the file only.
 
-  URL options (e.g. index.html?city=London&clock=12):
+  Options go in the URL (e.g. index.html?city=London&clock=12) or in config.json next to
+  this page (e.g. {"clock": 12, "x": 10}). The URL wins when both set the same option.
+  With config.json you can change settings without touching the Kindle: push the change
+  to GitHub and the page reloads itself within one weather refresh (or tap the screen).
+
+  Options:
     city=Berlin            place name, looked up once via Open-Meteo geocoding
     lat=52.52&lon=13.41    exact coordinates (skips the lookup; more reliable)
     name=Home              label to show instead of the looked-up name
@@ -84,6 +89,22 @@
   if (!Date.now) { Date.now = function () { return new Date().getTime(); }; }
 
   // ---------- settings from URL ----------
+  // config.json next to this page holds the same options as the URL, e.g. {"x": 10, "clock": 12}.
+  // The URL wins when both set an option. Read once at load; the page reloads itself
+  // when a new version of the site is published (see checkBuild), which re-reads it.
+  var CONFIG = (function () {
+    try {
+      var x = new XMLHttpRequest();
+      x.open("GET", "config.json?t=" + new Date().getTime(), false); // synchronous, once at load
+      x.send(null);
+      if (x.status >= 200 && x.status < 300) {
+        var c = JSON.parse(x.responseText);
+        if (c && typeof c === "object") { return c; }
+      }
+    } catch (e) {}
+    return {};
+  })();
+
   function param(key) {
     var q = window.location.search.replace(/^\?/, "").split("&");
     for (var i = 0; i < q.length; i++) {
@@ -91,6 +112,12 @@
       if (decodeURIComponent(kv[0]) === key) {
         return kv.length > 1 ? decodeURIComponent(kv.slice(1).join("=").replace(/\+/g, " ")) : "";
       }
+    }
+    if (CONFIG.hasOwnProperty(key) && CONFIG[key] !== null && CONFIG[key] !== "") {
+      var v = CONFIG[key];
+      if (v === true) { return "1"; }
+      if (v === false) { return "0"; }
+      return String(v);
     }
     return null;
   }
@@ -418,7 +445,7 @@
         var r = d.results[0];
         cfg.lat = r.latitude;
         cfg.lon = r.longitude;
-        if (!placeLabel) { placeLabel = r.name + (r.country_code ? ", " + r.country_code : ""); }
+        if (!placeLabel) { placeLabel = r.name; }
         fetchDirect(ok, fail);
       }, fail);
       return;
@@ -432,12 +459,30 @@
     getJSON("weather.json?t=" + Date.now(), ok, fail);
   }
 
+  // ---------- self-update ----------
+  // The GitHub workflow writes build.json ({"build": "<commit id>"}) on every deploy.
+  // When it changes, a new page or config.json was published: reload to pick it up.
+  var loadedBuild = null;
+  function checkBuild() {
+    getJSON("build.json?t=" + Date.now(), function (b) {
+      var id = b && b.build ? String(b.build) : null;
+      if (!id) { return; }
+      if (loadedBuild === null) { loadedBuild = id; return; }
+      if (id !== loadedBuild) {
+        // A new query string makes sure the new page is fetched, not a cached copy.
+        var q = window.location.search.replace(/^\?/, "").replace(/(^|&)v=[^&]*/g, "").replace(/^&/, "");
+        window.location.replace(window.location.pathname + "?" + (q ? q + "&" : "") + "v=" + encodeURIComponent(id.slice(0, 12)));
+      }
+    }, function () {});
+  }
+
   function scheduleWeather(minutes) {
     if (weatherTimer) { clearTimeout(weatherTimer); }
     weatherTimer = setTimeout(loadWeather, minutes * 60000);
   }
 
   function loadWeather() {
+    checkBuild();
     var order;
     if (cfg.source === "file") { order = ["file"]; }
     else if (cfg.source === "direct") { order = ["direct"]; }
