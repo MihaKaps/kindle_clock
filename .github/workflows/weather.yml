@@ -1,0 +1,76 @@
+# Fetches the forecast every 30 minutes and publishes it as weather.json next to
+# index.html on GitHub Pages, so the Kindle never has to contact Open-Meteo itself.
+#
+# Setup: Settings > Pages > Build and deployment > Source: "GitHub Actions".
+# Then edit the four values under "env" below.
+
+name: Update weather
+
+on:
+  schedule:
+    - cron: "13,43 * * * *"   # twice an hour (UTC); GitHub may run it late under load
+  workflow_dispatch:           # "Run workflow" button for a manual update
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write               # used by the keep-alive step
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  LAT: "46.0569"
+  LON: "14.5058"
+  PLACE: "Ljubljana"    # label shown on the Kindle
+  UNITS: "c"         # c = Celsius + km/h, f = Fahrenheit + mph
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch forecast
+        run: |
+          set -euo pipefail
+          if [ "$UNITS" = "f" ]; then U="&temperature_unit=fahrenheit&wind_speed_unit=mph"; else U="&wind_speed_unit=kmh"; fi
+          URL="https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}"
+          URL="${URL}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day"
+          URL="${URL}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset"
+          URL="${URL}&timezone=auto&forecast_days=5${U}"
+          curl -fsS --retry 3 --retry-delay 10 --max-time 30 "$URL" -o raw.json
+          mkdir -p _site
+          jq --arg name "$PLACE" '. + {name: $name}' raw.json > _site/weather.json
+          cp index.html _site/
+          if [ -f config.json ]; then cp config.json _site/; fi
+          # build.json tells the page a new version was published, so it reloads itself
+          echo "{\"build\":\"${GITHUB_SHA}\"}" > _site/build.json
+          jq -c '.current' _site/weather.json
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+      # Scheduled workflows in public repos are switched off after 60 days with no
+      # repository activity. Re-enabling it on each run is a common workaround.
+      - name: Keep schedule alive
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/weather.yml/enable"
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
