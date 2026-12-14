@@ -26,7 +26,7 @@ concurrency:
 env:
   LAT: "51.51"       # your latitude
   LON: "-0.13"       # your longitude
-  PLACE: "London"    # label shown on the Kindle
+  PLACE: "Ljubljana"    # label shown on the Kindle
   UNITS: "c"         # c = Celsius + km/h, f = Fahrenheit + mph
 
 jobs:
