@@ -5,7 +5,7 @@
   "y": 0,
   "w": 0,
   "h": 0,
-  "debug": 0,
+  "debug": 1,
   "flash": 60,
   "refresh": 15
 }
