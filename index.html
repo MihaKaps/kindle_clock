@@ -547,7 +547,7 @@
     var asOf = lastData.current.time;
     var age = (localNow().getTime() - isoToMs(asOf)) / 60000;
     return "Weather as of " + fmtIsoTime(asOf) +
-           (lastSource === "file" ? " (via GitHub)" : "") +
+           (lastSource === "file" ? "" : "") +
            (age > 90 ? " · STALE" : "");
   }
 
