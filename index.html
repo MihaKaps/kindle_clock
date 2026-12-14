@@ -64,7 +64,7 @@
     name=Home              label to show instead of the looked-up name
     units=f                Fahrenheit + mph for direct mode (file mode uses the workflow's setting)
     clock=12               12-hour clock (default: 24-hour)
-    rotate=left|right|0    turn the page 90 degrees for landscape (default: left)
+    rotate=left|right|0    turn the page 90 degrees for landscape (default: right)
     source=direct|file     force one weather source
     flash=60               minutes between full-screen black flashes that clear
                            e-ink ghosting (default 60, 0 = off)
@@ -277,8 +277,8 @@
 
   // ---------- fitting to the screen ----------
   // Rotation: the page is laid out for the rotated size, then turned with a CSS transform.
-  // rotate=left (default) turns it 90 degrees counter-clockwise, rotate=right clockwise, rotate=0 not at all.
-  var rotateParam = (param("rotate") || "left").toLowerCase();
+  // rotate=right (default) turns it 90 degrees clockwise, rotate=left counter-clockwise, rotate=0 not at all.
+  var rotateParam = (param("rotate") || "right").toLowerCase();
   var rotation = rotateParam === "left" ? -90 : (rotateParam === "right" ? 90 : 0);
   var layoutW = 0, layoutH = 0;
 
