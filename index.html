@@ -9,7 +9,7 @@
   body { font-family: Helvetica, Arial, sans-serif; overflow: hidden; font-size: 30px; }
   body.invert { background: #000; }
   body.invert #wrap { visibility: hidden; }
-  #wrap { padding: 0.5em 0.7em; }
+  #wrap { padding: 0.5em 0.7em; -webkit-box-sizing: border-box; box-sizing: border-box; overflow: hidden; }
   table { border-collapse: collapse; width: 100%; }
   td { padding: 0; vertical-align: middle; }
   .center { text-align: center; }
@@ -18,14 +18,19 @@
   .ampm { font-size: 0.25em; font-weight: normal; letter-spacing: 0; margin-left: 0.15em; }
   .rule { border-top: 0.12em solid #000; margin: 0.45em 0; height: 0; overflow: hidden; }
   .place { font-size: 1.1em; margin-bottom: 0.2em; }
-  .temp { font-size: 4em; font-weight: bold; line-height: 1; white-space: nowrap; width: 1%; padding-right: 0.25em; }
-  .cond { font-size: 1.5em; font-weight: bold; }
-  .meta { font-size: 1em; margin-top: 0.2em; line-height: 1.35; }
-  .fc td { font-size: 1.1em; padding: 0.28em 0; border-bottom: 1px solid #000; }
-  .fc tr.last td { border-bottom: 0; }
-  .fc .day { font-weight: bold; width: 22%; }
-  .fc .hl { text-align: right; white-space: nowrap; width: 24%; }
-  .fc .pp { text-align: right; white-space: nowrap; width: 14%; }
+  .temp { font-size: 3.4em; font-weight: bold; line-height: 1; white-space: nowrap; width: 1%; padding-right: 0.25em; }
+  .cond { font-size: 1.3em; font-weight: bold; white-space: nowrap; }
+  .meta { font-size: 0.95em; margin-top: 0.15em; line-height: 1.3; }
+  .icbig { width: 1%; padding-right: 0.35em; }
+  .icbig div { line-height: 0; }
+  .fc td { width: 25%; text-align: center; vertical-align: top; padding: 0.15em 0.2em; border-left: 1px solid #000; }
+  .fc td.first { border-left: 0; }
+  .fc .bday { font-size: 1.1em; font-weight: bold; }
+  .fc .bic { line-height: 0; margin: 0.25em 0 0.2em 0; }
+  .fc .bhl { font-size: 1.1em; white-space: nowrap; }
+  .fc .bhl b { font-size: 1.15em; }
+  .fc .bpp { font-size: 1em; white-space: nowrap; margin-top: 0.1em; }
+  .fc .bpp svg { vertical-align: -0.1em; margin-right: 0.1em; }
   .foot { font-size: 0.75em; margin-top: 0.4em; }
   .msg { font-size: 1em; line-height: 1.4; }
   .msg code { font-family: Courier, monospace; font-size: 0.9em; }
@@ -42,15 +47,25 @@
 
 <script>
 /*
-  Kindle clock + weather. Plain ES5 on purpose: the Kindle browser is an old WebKit.
+  Kindle clock + weather. Plain ES5 on purpose: the Paperwhite 7th gen browser is an old WebKit.
   Weather: Open-Meteo (https://open-meteo.com), free, no API key.
 
-  URL options (add after the page address, e.g. index.html?city=London&clock=12):
+  Two ways to get weather:
+    direct  the Kindle asks Open-Meteo itself (needs ?city= or ?lat=&lon=)
+    file    the Kindle reads weather.json from this same site, which the GitHub
+            workflow (.github/workflows/weather.yml) refreshes every 30 minutes.
+            Use this if the Kindle cannot connect to Open-Meteo.
+  Default: with a location in the URL, try direct first and fall back to the file.
+           Without one, use the file only.
+
+  URL options (e.g. index.html?city=London&clock=12):
     city=Berlin            place name, looked up once via Open-Meteo geocoding
     lat=52.52&lon=13.41    exact coordinates (skips the lookup; more reliable)
     name=Home              label to show instead of the looked-up name
-    units=f                Fahrenheit + mph (default: Celsius + km/h)
+    units=f                Fahrenheit + mph for direct mode (file mode uses the workflow's setting)
     clock=12               12-hour clock (default: 24-hour)
+    rotate=left|right|0    turn the page 90 degrees for landscape (default: left)
+    source=direct|file     force one weather source
     flash=60               minutes between full-screen black flashes that clear
                            e-ink ghosting (default 60, 0 = off)
     refresh=15             minutes between weather updates (default 15, min 5)
@@ -79,9 +94,12 @@
     name: param("name"),
     fahrenheit: (param("units") || "").toLowerCase() === "f",
     h12: param("clock") === "12",
+    source: (param("source") || "").toLowerCase(),
     flashMin: param("flash") === null ? 60 : (parseInt(param("flash"), 10) || 0),
     refreshMin: Math.max(5, parseInt(param("refresh"), 10) || 15)
   };
+  var hasLocation = !!cfg.city || (!isNaN(cfg.lat) && !isNaN(cfg.lon));
+  if (cfg.source !== "direct" && cfg.source !== "file") { cfg.source = hasLocation ? "auto" : "file"; }
 
   var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   var DAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -91,25 +109,136 @@
   // WMO weather codes used by Open-Meteo
   var WMO = {
     0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast",
-    45: "Fog", 48: "Freezing fog",
+    45: "Fog", 48: "Icy fog",
     51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",
-    56: "Freezing drizzle", 57: "Freezing drizzle",
+    56: "Icy drizzle", 57: "Icy drizzle",
     61: "Light rain", 63: "Rain", 65: "Heavy rain",
-    66: "Freezing rain", 67: "Freezing rain",
+    66: "Icy rain", 67: "Icy rain",
     71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains",
     80: "Light showers", 81: "Showers", 82: "Heavy showers",
-    85: "Snow showers", 86: "Heavy snow showers",
+    85: "Snow showers", 86: "Heavy snow",
     95: "Thunderstorm", 96: "Storm, hail", 99: "Storm, hail"
   };
+
+
+  /* ICONS START */
+  // Weather icons drawn as SVG through the DOM (old WebKit friendly, no image files).
+  // Without SVG support, or with ?icons=0, the page shows the text without icons.
+  var SVGNS = "http://www.w3.org/2000/svg";
+  var svgOK = !!(document.createElementNS && document.createElementNS(SVGNS, "svg").createSVGRect) &&
+              param("icons") !== "0";
+
+  function el(tag, attrs, kids) { return [tag, attrs || {}, kids || []]; }
+  function r1(v) { return Math.round(v * 10) / 10; }
+  function line(x1, y1, x2, y2) { return el("line", { x1: r1(x1), y1: r1(y1), x2: r1(x2), y2: r1(y2) }); }
+
+  var CLOUD_D = "M16 46H48A9 9 0 0 0 49.5 28.1A13 13 0 0 0 24.5 24.5A10.5 10.5 0 0 0 16 46Z";
+  function cloud(dx, dy) {
+    return el("g", { transform: "translate(" + dx + "," + dy + ")" }, [el("path", { d: CLOUD_D, fill: "#fff" })]);
+  }
+  function sun(cx, cy, r) {
+    var out = [el("circle", { cx: cx, cy: cy, r: r, fill: "#fff" })];
+    for (var k = 0; k < 8; k++) {
+      var a = k * Math.PI / 4, c = Math.cos(a), s = Math.sin(a);
+      out.push(line(cx + c * (r + 5), cy + s * (r + 5), cx + c * (r + 10), cy + s * (r + 10)));
+    }
+    return out;
+  }
+  function moon(dx, dy, sc) {
+    return [el("g", { transform: "translate(" + dx + "," + dy + ") scale(" + sc + ")" },
+      [el("path", { d: "M36 8A24 24 0 1 0 56 44A19 19 0 0 1 36 8Z", fill: "#fff" })])];
+  }
+  function flake(cx, cy) {
+    return [el("g", { "stroke-width": 2.6 }, [line(cx - 5.5, cy, cx + 5.5, cy),
+            line(cx - 2.75, cy - 4.8, cx + 2.75, cy + 4.8), line(cx - 2.75, cy + 4.8, cx + 2.75, cy - 4.8)])];
+  }
+  function drop(x, y, len) { return line(x, y, x - len * 0.35, y + len); }
+  function dot(x, y) { return el("circle", { cx: x, cy: y, r: 2.4, fill: "#000", stroke: "none" }); }
+
+  function iconKind(code) {
+    if (code === 0) { return "clear"; }
+    if (code === 1 || code === 2) { return "partly"; }
+    if (code === 3) { return "cloudy"; }
+    if (code === 45 || code === 48) { return "fog"; }
+    if (code >= 51 && code <= 55) { return "drizzle"; }
+    if (code === 56 || code === 57 || code === 66 || code === 67) { return "sleet"; }
+    if (code === 65 || code === 82) { return "heavy"; }
+    if ((code >= 61 && code <= 63) || code === 80 || code === 81) { return "rain"; }
+    if ((code >= 71 && code <= 77) || code === 85 || code === 86) { return "snow"; }
+    if (code >= 95) { return "thunder"; }
+    return "cloudy";
+  }
+
+  function iconShapes(kind, isDay) {
+    var up = cloud(0, -8);
+    switch (kind) {
+      case "clear":   return isDay ? sun(32, 32, 11) : moon(2, 2, 0.95);
+      case "partly":  return (isDay ? sun(22, 22, 8) : moon(1, 0, 0.6)).concat([cloud(5, 8)]);
+      case "cloudy":  return [cloud(0, 2)];
+      case "fog":     return [line(10, 22, 54, 22), line(16, 32, 48, 32), line(10, 42, 54, 42), line(18, 52, 46, 52)];
+      case "drizzle": return [up, dot(22, 48), dot(34, 50), dot(46, 48), dot(28, 58), dot(40, 58)];
+      case "rain":    return [up, drop(24, 44, 12), drop(36, 44, 14), drop(48, 44, 12)];
+      case "heavy":   return [up, drop(19, 44, 15), drop(29, 44, 17), drop(39, 44, 17), drop(49, 44, 15)];
+      case "snow":    return [up].concat(flake(19, 49), flake(45, 49), flake(32, 57));
+      case "sleet":   return [up, drop(24, 44, 14)].concat(flake(42, 51));
+      case "thunder": return [up, el("path", { d: "M35 40L25 53H32L28 63L42 48H35L39 40Z", fill: "#000", "stroke-width": 2 })];
+    }
+    return [cloud(0, 2)];
+  }
+
+  function build(spec, parent) {
+    var n = document.createElementNS(SVGNS, spec[0]);
+    var a = spec[1];
+    for (var k in a) { if (a.hasOwnProperty(k)) { n.setAttribute(k, String(a[k])); } }
+    for (var i = 0; i < spec[2].length; i++) { build(spec[2][i], n); }
+    parent.appendChild(n);
+  }
+
+  function makeIcon(code, isDay, px) {
+    var svg = document.createElementNS(SVGNS, "svg");
+    svg.setAttribute("width", px);
+    svg.setAttribute("height", px);
+    svg.setAttribute("viewBox", "0 0 64 64");
+    build(el("g", { stroke: "#000", "stroke-width": 4, "stroke-linecap": "round", "stroke-linejoin": "round", fill: "none" },
+             iconShapes(iconKind(code), isDay)), svg);
+    return svg;
+  }
+
+  function putIcon(id, code, isDay, em) {
+    if (!svgOK) { return; }
+    var host = document.getElementById(id);
+    if (host) { host.appendChild(makeIcon(code, isDay, Math.round(baseFont * em))); }
+  }
+  function putDrop(id, em) {
+    if (!svgOK) { return; }
+    var host = document.getElementById(id);
+    if (!host) { return; }
+    var px = Math.round(baseFont * em);
+    var svg = document.createElementNS(SVGNS, "svg");
+    svg.setAttribute("width", px);
+    svg.setAttribute("height", px);
+    svg.setAttribute("viewBox", "0 0 64 64");
+    build(el("path", { d: "M32 6C26 18 14 30 14 42A18 18 0 0 0 50 42C50 30 38 18 32 6Z",
+                       fill: "none", stroke: "#000", "stroke-width": 6, "stroke-linejoin": "round" }), svg);
+    host.appendChild(svg);
+  }
+  /* ICONS END */
+
+  var FIELDS =
+    "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day" +
+    "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset" +
+    "&timezone=auto&forecast_days=5";
 
   // ---------- state ----------
   // The Kindle's JS clock is usually UTC regardless of device timezone,
   // so local time is computed from the location's UTC offset reported by Open-Meteo.
   var utcOffsetMs = null;
   var lastData = null;
-  var lastOk = 0;
+  var lastSource = "";
+  var preferFile = false;
   var weatherTimer = null;
   var placeLabel = cfg.name || "";
+  var baseFont = 30;
 
   function $(id) { return document.getElementById(id); }
   function pad(n) { return n < 10 ? "0" + n : "" + n; }
@@ -124,6 +253,14 @@
     return new Date(d.getTime() - d.getTimezoneOffset() * 60000);
   }
 
+  function ymd(d) { return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()); }
+
+  // "2026-12-14T07:58" -> ms in the same "local as UTC" frame as localNow()
+  function isoToMs(s) {
+    var m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)/.exec(s || "");
+    return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : NaN;
+  }
+
   function fmtClock(h, m) {
     if (!cfg.h12) { return { t: pad(h) + ":" + pad(m), ap: "" }; }
     var ap = h < 12 ? "AM" : "PM";
@@ -131,7 +268,6 @@
     return { t: hh + ":" + pad(m), ap: ap };
   }
 
-  // "2026-12-14T07:58" -> "7:58" / "07:58"
   function fmtIsoTime(s) {
     var m = /T(\d\d):(\d\d)/.exec(s || "");
     if (!m) { return "--"; }
@@ -140,11 +276,41 @@
   }
 
   // ---------- fitting to the screen ----------
+  // Rotation: the page is laid out for the rotated size, then turned with a CSS transform.
+  // rotate=left (default) turns it 90 degrees counter-clockwise, rotate=right clockwise, rotate=0 not at all.
+  var rotateParam = (param("rotate") || "left").toLowerCase();
+  var rotation = rotateParam === "left" ? -90 : (rotateParam === "right" ? 90 : 0);
+  var layoutW = 0, layoutH = 0;
+
+  function setStyle(n, prop, value) {
+    n.style[prop] = value;
+    n.style["webkit" + prop.charAt(0).toUpperCase() + prop.slice(1)] = value;
+  }
+
   function fit() {
     var w = window.innerWidth || document.documentElement.clientWidth || 600;
     var h = window.innerHeight || document.documentElement.clientHeight || 800;
-    var base = Math.floor(Math.min(w / 20, h / 30));
+    var wrap = $("wrap");
+    if (rotation) {
+      layoutW = h; layoutH = w;
+      wrap.style.position = "absolute";
+      wrap.style.left = "0";
+      wrap.style.top = "0";
+      wrap.style.width = h + "px";
+      wrap.style.height = w + "px";
+      setStyle(wrap, "transformOrigin", "0 0");
+      setStyle(wrap, "transform", rotation < 0 ? "translate(0," + h + "px) rotate(-90deg)"
+                                                : "translate(" + w + "px,0) rotate(90deg)");
+    } else {
+      layoutW = w; layoutH = h;
+      wrap.style.position = "";
+      wrap.style.width = "";
+      wrap.style.height = "";
+      setStyle(wrap, "transform", "none");
+    }
+    var base = Math.floor(Math.min(layoutW / 20, layoutH / 30));
     if (base < 12) { base = 12; }
+    baseFont = base;
     document.body.style.fontSize = base + "px";
   }
 
@@ -159,6 +325,7 @@
     lastClockText = key;
     $("time").innerHTML = esc(c.t) + (c.ap ? '<span class="ampm">' + c.ap + "</span>" : "");
     $("date").innerHTML = esc(dateText);
+    if (lastData && d.getUTCMinutes() % 5 === 0) { renderWeather(); } // keep "Today" and staleness current
   }
 
   function tick() {
@@ -197,9 +364,29 @@
     }
   }
 
-  // ---------- weather ----------
-  function showMessage(html) {
-    $("weather").innerHTML = '<div class="msg center">' + html + "</div>";
+  // ---------- weather sources ----------
+  function fetchDirect(ok, fail) {
+    if (!hasLocation) { fail("no location set"); return; }
+    if (isNaN(cfg.lat) || isNaN(cfg.lon)) {
+      var g = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" +
+              encodeURIComponent(cfg.city);
+      getJSON(g, function (d) {
+        if (!d || !d.results || !d.results.length) { fail("place not found"); return; }
+        var r = d.results[0];
+        cfg.lat = r.latitude;
+        cfg.lon = r.longitude;
+        if (!placeLabel) { placeLabel = r.name + (r.country_code ? ", " + r.country_code : ""); }
+        fetchDirect(ok, fail);
+      }, fail);
+      return;
+    }
+    getJSON("https://api.open-meteo.com/v1/forecast?latitude=" + cfg.lat + "&longitude=" + cfg.lon + FIELDS +
+            (cfg.fahrenheit ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "&wind_speed_unit=kmh"),
+            ok, fail);
+  }
+
+  function fetchFile(ok, fail) {
+    getJSON("weather.json?t=" + Date.now(), ok, fail);
   }
 
   function scheduleWeather(minutes) {
@@ -207,100 +394,123 @@
     weatherTimer = setTimeout(loadWeather, minutes * 60000);
   }
 
-  function resolveLocation(done) {
-    if (!isNaN(cfg.lat) && !isNaN(cfg.lon)) { done(); return; }
-    var url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" +
-              encodeURIComponent(cfg.city);
-    getJSON(url, function (d) {
-      if (!d || !d.results || !d.results.length) {
-        showMessage("Could not find &ldquo;" + esc(cfg.city) + "&rdquo;.<br>Try <code>?lat=..&amp;lon=..</code> instead.");
-        return;
-      }
-      var r = d.results[0];
-      cfg.lat = r.latitude;
-      cfg.lon = r.longitude;
-      if (!placeLabel) { placeLabel = r.name + (r.country_code ? ", " + r.country_code : ""); }
-      done();
-    }, function (err) {
-      showMessage("Location lookup failed (" + esc(err) + ").<br>Retrying in 2 minutes.");
-      if (weatherTimer) { clearTimeout(weatherTimer); }
-      weatherTimer = setTimeout(function () { resolveLocation(done); }, 120000);
-    });
+  function loadWeather() {
+    var order;
+    if (cfg.source === "file") { order = ["file"]; }
+    else if (cfg.source === "direct") { order = ["direct"]; }
+    else { order = preferFile ? ["file", "direct"] : ["direct", "file"]; }
+    var errors = [];
+
+    function attempt(i) {
+      if (i >= order.length) { onWeatherFail(errors.join("; ")); return; }
+      var src = order[i];
+      (src === "direct" ? fetchDirect : fetchFile)(function (d) {
+        if (!d || !d.current || !d.daily || !d.daily.time) { errors.push(src + ": incomplete data"); attempt(i + 1); return; }
+        if (cfg.source === "auto") { preferFile = (src === "file"); }
+        accept(d, src);
+      }, function (err) {
+        errors.push(src + ": " + err);
+        attempt(i + 1);
+      });
+    }
+    attempt(0);
   }
 
-  function loadWeather() {
-    var url = "https://api.open-meteo.com/v1/forecast" +
-      "?latitude=" + cfg.lat + "&longitude=" + cfg.lon +
-      "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m" +
-      "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset" +
-      "&timezone=auto&forecast_days=4" +
-      (cfg.fahrenheit ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "&wind_speed_unit=kmh");
-
-    getJSON(url, function (d) {
-      if (!d || !d.current || !d.daily) { onWeatherFail("incomplete data"); return; }
-      if (typeof d.utc_offset_seconds === "number") { utcOffsetMs = d.utc_offset_seconds * 1000; }
-      lastData = d;
-      lastOk = Date.now();
-      renderWeather();
-      renderClock();
-      scheduleWeather(cfg.refreshMin);
-    }, onWeatherFail);
+  function accept(d, src) {
+    if (typeof d.utc_offset_seconds === "number") { utcOffsetMs = d.utc_offset_seconds * 1000; }
+    if (!cfg.name && d.name && src === "file") { placeLabel = d.name; }
+    lastData = d;
+    lastSource = src;
+    lastClockText = "";
+    renderClock();
+    renderWeather();
+    scheduleWeather(cfg.refreshMin);
   }
 
   function onWeatherFail(err) {
     if (lastData) {
       renderWeather();
-      $("foot").innerHTML = esc(footText() + " · update failed (" + err + "), retrying");
+      $("foot").innerHTML = esc(footText()) + " &middot; update failed, retrying";
+    } else if (!hasLocation && cfg.source === "file") {
+      showMessage("No weather yet (" + esc(err) + ").<br><br>Either set up the GitHub workflow,<br>or add a location to the address:<br>" +
+                  "<code>?city=London</code> or <code>?lat=51.51&amp;lon=-0.13</code><br><br>Options: <code>&amp;units=f</code> <code>&amp;clock=12</code>");
     } else {
-      showMessage("Weather unavailable (" + esc(err) + ").<br>Retrying in 2 minutes.");
+      showMessage("Weather unavailable<br><small>" + esc(err) + "</small><br>Retrying in 2 minutes.");
     }
     scheduleWeather(2);
   }
 
-  function footText() {
-    if (!lastOk) { return ""; }
-    var t = new Date(lastOk + (utcOffsetMs || 0));
-    var c = fmtClock(t.getUTCHours(), t.getUTCMinutes());
-    var ageMin = Math.round((Date.now() - lastOk) / 60000);
-    return "Updated " + c.t + (c.ap ? " " + c.ap.toLowerCase() : "") + (ageMin > 60 ? " (stale)" : "");
+  // ---------- rendering ----------
+  function showMessage(html) {
+    $("weather").innerHTML = '<div class="msg center">' + html + "</div>";
   }
 
   function deg(v) { return Math.round(v) + "°"; }
 
+  function windUnit(d) {
+    var u = d.current_units && d.current_units.wind_speed_10m;
+    if (u) { return /mp/.test(u) ? "mph" : u; }
+    return cfg.fahrenheit ? "mph" : "km/h";
+  }
+
+  function footText() {
+    if (!lastData) { return ""; }
+    var asOf = lastData.current.time;
+    var age = (localNow().getTime() - isoToMs(asOf)) / 60000;
+    return "Weather as of " + fmtIsoTime(asOf) +
+           (lastSource === "file" ? " (via GitHub)" : "") +
+           (age > 90 ? " · STALE" : "");
+  }
+
   function renderWeather() {
     var d = lastData, cur = d.current, day = d.daily;
-    var windUnit = cfg.fahrenheit ? "mph" : "km/h";
+    var today = ymd(localNow());
     var html = "";
 
     if (placeLabel) { html += '<div class="place center">' + esc(placeLabel) + "</div>"; }
 
+    // index of today's row (data from the file may be a little old)
+    var t0 = 0;
+    while (t0 < day.time.length - 1 && day.time[t0] < today) { t0++; }
+
+    var wide = layoutW > layoutH;
+    var isDay = cur.is_day !== undefined ? cur.is_day === 1 :
+                (cur.time >= day.sunrise[t0] && cur.time < day.sunset[t0]);
+
     html += "<table><tr>" +
+      (svgOK ? '<td class="icbig"><div id="ic-cur"></div></td>' : "") +
       '<td class="temp">' + deg(cur.temperature_2m) + "</td>" +
       "<td>" +
         '<div class="cond">' + esc(WMO[cur.weather_code] || "—") + "</div>" +
         '<div class="meta">Feels ' + deg(cur.apparent_temperature) +
-          " · Humidity " + Math.round(cur.relative_humidity_2m) + "%<br>" +
-          "Wind " + Math.round(cur.wind_speed_10m) + " " + windUnit +
-          " · Sun " + esc(fmtIsoTime(day.sunrise[0])) + "–" + esc(fmtIsoTime(day.sunset[0])) +
+          (wide ? " · " : "<br>") + "Humidity " + Math.round(cur.relative_humidity_2m) + "%<br>" +
+          "Wind " + Math.round(cur.wind_speed_10m) + " " + esc(windUnit(d)) + "<br>" +
+          "Sun " + esc(fmtIsoTime(day.sunrise[t0])) + "–" + esc(fmtIsoTime(day.sunset[t0])) +
         "</div>" +
       "</td></tr></table>";
 
-    html += '<div class="rule"></div><table class="fc">';
-    var n = day.time.length;
-    for (var i = 0; i < n; i++) {
+    html += '<div class="rule"></div><table class="fc"><tr>';
+    var end = Math.min(day.time.length, t0 + 4);
+    for (var i = t0; i < end; i++) {
       var p = /^(\d{4})-(\d\d)-(\d\d)/.exec(day.time[i]);
-      var label = i === 0 ? "Today" : (p ? DAYS_SHORT[new Date(Date.UTC(+p[1], +p[2] - 1, +p[3])).getUTCDay()] : "");
+      var label = day.time[i] === today ? "Today" :
+                  (p ? DAYS_SHORT[new Date(Date.UTC(+p[1], +p[2] - 1, +p[3])).getUTCDay()] : "");
       var pp = day.precipitation_probability_max ? day.precipitation_probability_max[i] : null;
-      html += "<tr" + (i === n - 1 ? ' class="last"' : "") + ">" +
-        '<td class="day">' + label + "</td>" +
-        "<td>" + esc(WMO[day.weather_code[i]] || "—") + "</td>" +
-        '<td class="pp">' + (pp === null || pp === undefined ? "" : Math.round(pp) + "%") + "</td>" +
-        '<td class="hl">' + deg(day.temperature_2m_max[i]) + " / " + deg(day.temperature_2m_min[i]) + "</td>" +
-        "</tr>";
+      html += "<td" + (i === t0 ? ' class="first"' : "") + ">" +
+        '<div class="bday">' + label + "</div>" +
+        (svgOK ? '<div class="bic" id="ic-f' + i + '"></div>'
+               : '<div class="bhl">' + esc(WMO[day.weather_code[i]] || "") + "</div>") +
+        '<div class="bhl"><b>' + deg(day.temperature_2m_max[i]) + "</b> " + deg(day.temperature_2m_min[i]) + "</div>" +
+        '<div class="bpp">' + (pp === null || pp === undefined ? "&nbsp;" :
+          (svgOK ? '<span id="dr-f' + i + '"></span>' : "Rain ") + Math.round(pp) + "%") + "</div>" +
+        "</td>";
     }
+    html += "</tr>";
     html += "</table>";
 
     $("weather").innerHTML = html;
+    putIcon("ic-cur", cur.weather_code, isDay, 3);
+    for (var j = t0; j < end; j++) { putIcon("ic-f" + j, day.weather_code[j], true, 2.7); putDrop("dr-f" + j, 0.85); }
     $("foot").innerHTML = esc(footText());
   }
 
@@ -312,22 +522,16 @@
 
   // ---------- start ----------
   fit();
-  window.onresize = function () { fit(); };
+  window.onresize = function () { fit(); if (lastData) { renderWeather(); } };
   tick();
-
-  if (!cfg.city && (isNaN(cfg.lat) || isNaN(cfg.lon))) {
-    showMessage("Add your location to the address, e.g.<br><code>?city=London</code><br>or<br><code>?lat=51.51&amp;lon=-0.13&amp;name=Home</code><br><br>Options: <code>&amp;units=f</code> <code>&amp;clock=12</code>");
-  } else {
-    resolveLocation(loadWeather);
-  }
+  loadWeather();
 
   // Tap anywhere to refresh the weather now.
-  document.onclick = function () {
-    if (!isNaN(cfg.lat) && !isNaN(cfg.lon)) { loadWeather(); }
-  };
+  document.onclick = function () { loadWeather(); };
 
   if (cfg.flashMin > 0) { setInterval(flash, cfg.flashMin * 60000); }
 })();
 </script>
+
 </body>
 </html>
