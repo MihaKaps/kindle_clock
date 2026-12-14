@@ -32,18 +32,23 @@
   .fc .bpp { font-size: 1em; white-space: nowrap; margin-top: 0.1em; }
   .fc .bpp svg { vertical-align: -0.1em; margin-right: 0.1em; }
   .foot { font-size: 0.75em; margin-top: 0.4em; }
+  #inner { position: relative; }
+  table.now { width: auto; margin: 0 auto; }
+  table.now td.temp, table.now td.icbig { width: auto; }
+  .debug #wrap { outline: 3px dashed #000; outline-offset: -3px; }
   .msg { font-size: 1em; line-height: 1.4; }
   .msg code { font-family: Courier, monospace; font-size: 0.9em; }
 </style>
 </head>
 <body>
-<div id="wrap">
+<div id="wrap"><div id="inner">
   <div class="date center" id="date">&nbsp;</div>
   <div class="time center" id="time">--:--</div>
   <div class="rule"></div>
   <div id="weather"><div class="msg center">Loading weather&hellip;</div></div>
   <div class="foot center" id="foot">&nbsp;</div>
-</div>
+  <div class="foot center" id="dbg" style="display:none"></div>
+</div></div>
 
 <script>
 /*
@@ -65,6 +70,9 @@
     units=f                Fahrenheit + mph for direct mode (file mode uses the workflow's setting)
     clock=12               12-hour clock (default: 24-hour)
     rotate=left|right|0    turn the page 90 degrees for landscape (default: right)
+    x=10&y=-5              nudge the page right/down (negative: left/up) in pixels, as you see it
+    w=1024&h=758           override the page's width and height in pixels, as you see it
+    debug=1                draw a dashed frame around the page area and show the measured sizes
     source=direct|file     force one weather source
     flash=60               minutes between full-screen black flashes that clear
                            e-ink ghosting (default 60, 0 = off)
@@ -287,10 +295,36 @@
     n.style["webkit" + prop.charAt(0).toUpperCase() + prop.slice(1)] = value;
   }
 
+  var nudgeX = parseInt(param("x"), 10) || 0;
+  var nudgeY = parseInt(param("y"), 10) || 0;
+  var forceW = parseInt(param("w"), 10) || 0;
+  var forceH = parseInt(param("h"), 10) || 0;
+  var debug = param("debug") === "1";
+
   function fit() {
-    var w = window.innerWidth || document.documentElement.clientWidth || 600;
-    var h = window.innerHeight || document.documentElement.clientHeight || 800;
+    var de = document.documentElement;
+    var w = window.innerWidth || de.clientWidth || 600;
+    var h = window.innerHeight || de.clientHeight || 800;
     var wrap = $("wrap");
+    var screenW = w, screenH = h; // measured, used to pin the page to the corner
+    // Sizes as the viewer sees the page (after rotation); w/h override them.
+    var viewW = rotation ? h : w, viewH = rotation ? w : h;
+    if (forceW > 0) { viewW = forceW; }
+    if (forceH > 0) { viewH = forceH; }
+    if (rotation) { w = viewH; h = viewW; } else { w = viewW; h = viewH; }
+    var inner = $("inner");
+    inner.style.left = nudgeX + "px";
+    inner.style.top = nudgeY + "px";
+    if (debug) {
+      document.documentElement.className = "debug";
+      $("dbg").style.display = "block";
+      $("dbg").innerHTML = "page " + viewW + "x" + viewH +
+        " | inner " + window.innerWidth + "x" + window.innerHeight +
+        " | client " + de.clientWidth + "x" + de.clientHeight +
+        " | screen " + (window.screen ? screen.width + "x" + screen.height : "?") +
+        " | dpr " + (window.devicePixelRatio || 1) +
+        " | nudge " + nudgeX + "," + nudgeY;
+    }
     if (rotation) {
       layoutW = h; layoutH = w;
       wrap.style.position = "absolute";
@@ -299,19 +333,28 @@
       wrap.style.width = h + "px";
       wrap.style.height = w + "px";
       setStyle(wrap, "transformOrigin", "0 0");
-      setStyle(wrap, "transform", rotation < 0 ? "translate(0," + h + "px) rotate(-90deg)"
-                                                : "translate(" + w + "px,0) rotate(90deg)");
+      setStyle(wrap, "transform", rotation < 0 ? "translate(0," + screenH + "px) rotate(-90deg)"
+                                                : "translate(" + screenW + "px,0) rotate(90deg)");
     } else {
       layoutW = w; layoutH = h;
-      wrap.style.position = "";
-      wrap.style.width = "";
-      wrap.style.height = "";
+      wrap.style.position = (forceW > 0 || forceH > 0) ? "absolute" : "";
+      wrap.style.width = forceW > 0 ? w + "px" : "";
+      wrap.style.height = h + "px"; // fixed height so vertical centring never clips the bottom
       setStyle(wrap, "transform", "none");
     }
     var base = Math.floor(Math.min(layoutW / 20, layoutH / 30));
     if (base < 12) { base = 12; }
     baseFont = base;
     document.body.style.fontSize = base + "px";
+    centerVertically();
+  }
+
+  // Puts the content in the vertical middle of the page, plus any y= nudge.
+  function centerVertically() {
+    var inner = $("inner");
+    var free = layoutH - baseFont - inner.offsetHeight; // baseFont = top + bottom padding
+    var top = Math.max(0, Math.floor(free / 2)) + nudgeY;
+    if (inner.style.top !== top + "px") { inner.style.top = top + "px"; }
   }
 
   // ---------- clock ----------
@@ -443,6 +486,7 @@
   // ---------- rendering ----------
   function showMessage(html) {
     $("weather").innerHTML = '<div class="msg center">' + html + "</div>";
+    centerVertically();
   }
 
   function deg(v) { return Math.round(v) + "°"; }
@@ -477,7 +521,7 @@
     var isDay = cur.is_day !== undefined ? cur.is_day === 1 :
                 (cur.time >= day.sunrise[t0] && cur.time < day.sunset[t0]);
 
-    html += "<table><tr>" +
+    html += '<table class="now"><tr>' +
       (svgOK ? '<td class="icbig"><div id="ic-cur"></div></td>' : "") +
       '<td class="temp">' + deg(cur.temperature_2m) + "</td>" +
       "<td>" +
@@ -509,6 +553,7 @@
     html += "</table>";
 
     $("weather").innerHTML = html;
+    setTimeout(centerVertically, 0);
     putIcon("ic-cur", cur.weather_code, isDay, 3);
     for (var j = t0; j < end; j++) { putIcon("ic-f" + j, day.weather_code[j], true, 2.7); putDrop("dr-f" + j, 0.85); }
     $("foot").innerHTML = esc(footText());
