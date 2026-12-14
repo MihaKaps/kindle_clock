@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Kindle Clock</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #fff; color: #000; height: 100%; }
+  body { font-family: Helvetica, Arial, sans-serif; overflow: hidden; font-size: 30px; }
+  body.invert { background: #000; }
+  body.invert #wrap { visibility: hidden; }
+  #wrap { padding: 0.5em 0.7em; }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 0; vertical-align: middle; }
+  .center { text-align: center; }
+  .date { font-size: 1.5em; margin-top: 0.3em; }
+  .time { font-size: 6em; font-weight: bold; line-height: 1; margin: 0.12em 0 0.08em 0; letter-spacing: -0.03em; }
+  .ampm { font-size: 0.25em; font-weight: normal; letter-spacing: 0; margin-left: 0.15em; }
+  .rule { border-top: 0.12em solid #000; margin: 0.45em 0; height: 0; overflow: hidden; }
+  .place { font-size: 1.1em; margin-bottom: 0.2em; }
+  .temp { font-size: 4em; font-weight: bold; line-height: 1; white-space: nowrap; width: 1%; padding-right: 0.25em; }
+  .cond { font-size: 1.5em; font-weight: bold; }
+  .meta { font-size: 1em; margin-top: 0.2em; line-height: 1.35; }
+  .fc td { font-size: 1.1em; padding: 0.28em 0; border-bottom: 1px solid #000; }
+  .fc tr.last td { border-bottom: 0; }
+  .fc .day { font-weight: bold; width: 22%; }
+  .fc .hl { text-align: right; white-space: nowrap; width: 24%; }
+  .fc .pp { text-align: right; white-space: nowrap; width: 14%; }
+  .foot { font-size: 0.75em; margin-top: 0.4em; }
+  .msg { font-size: 1em; line-height: 1.4; }
+  .msg code { font-family: Courier, monospace; font-size: 0.9em; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div class="date center" id="date">&nbsp;</div>
+  <div class="time center" id="time">--:--</div>
+  <div class="rule"></div>
+  <div id="weather"><div class="msg center">Loading weather&hellip;</div></div>
+  <div class="foot center" id="foot">&nbsp;</div>
+</div>
+
+<script>
+/*
+  Kindle clock + weather. Plain ES5 on purpose: the Kindle browser is an old WebKit.
+  Weather: Open-Meteo (https://open-meteo.com), free, no API key.
+
+  URL options (add after the page address, e.g. index.html?city=London&clock=12):
+    city=Berlin            place name, looked up once via Open-Meteo geocoding
+    lat=52.52&lon=13.41    exact coordinates (skips the lookup; more reliable)
+    name=Home              label to show instead of the looked-up name
+    units=f                Fahrenheit + mph (default: Celsius + km/h)
+    clock=12               12-hour clock (default: 24-hour)
+    flash=60               minutes between full-screen black flashes that clear
+                           e-ink ghosting (default 60, 0 = off)
+    refresh=15             minutes between weather updates (default 15, min 5)
+*/
+(function () {
+  "use strict";
+
+  if (!Date.now) { Date.now = function () { return new Date().getTime(); }; }
+
+  // ---------- settings from URL ----------
+  function param(key) {
+    var q = window.location.search.replace(/^\?/, "").split("&");
+    for (var i = 0; i < q.length; i++) {
+      var kv = q[i].split("=");
+      if (decodeURIComponent(kv[0]) === key) {
+        return kv.length > 1 ? decodeURIComponent(kv.slice(1).join("=").replace(/\+/g, " ")) : "";
+      }
+    }
+    return null;
+  }
+
+  var cfg = {
+    city: param("city"),
+    lat: parseFloat(param("lat")),
+    lon: parseFloat(param("lon")),
+    name: param("name"),
+    fahrenheit: (param("units") || "").toLowerCase() === "f",
+    h12: param("clock") === "12",
+    flashMin: param("flash") === null ? 60 : (parseInt(param("flash"), 10) || 0),
+    refreshMin: Math.max(5, parseInt(param("refresh"), 10) || 15)
+  };
+
+  var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  var DAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+                "August", "September", "October", "November", "December"];
+
+  // WMO weather codes used by Open-Meteo
+  var WMO = {
+    0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Fog", 48: "Freezing fog",
+    51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",
+    56: "Freezing drizzle", 57: "Freezing drizzle",
+    61: "Light rain", 63: "Rain", 65: "Heavy rain",
+    66: "Freezing rain", 67: "Freezing rain",
+    71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains",
+    80: "Light showers", 81: "Showers", 82: "Heavy showers",
+    85: "Snow showers", 86: "Heavy snow showers",
+    95: "Thunderstorm", 96: "Storm, hail", 99: "Storm, hail"
+  };
+
+  // ---------- state ----------
+  // The Kindle's JS clock is usually UTC regardless of device timezone,
+  // so local time is computed from the location's UTC offset reported by Open-Meteo.
+  var utcOffsetMs = null;
+  var lastData = null;
+  var lastOk = 0;
+  var weatherTimer = null;
+  var placeLabel = cfg.name || "";
+
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  // Returns a Date whose UTC fields hold the wall-clock time at the location.
+  function localNow() {
+    if (utcOffsetMs !== null) { return new Date(Date.now() + utcOffsetMs); }
+    var d = new Date();
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  }
+
+  function fmtClock(h, m) {
+    if (!cfg.h12) { return { t: pad(h) + ":" + pad(m), ap: "" }; }
+    var ap = h < 12 ? "AM" : "PM";
+    var hh = h % 12; if (hh === 0) { hh = 12; }
+    return { t: hh + ":" + pad(m), ap: ap };
+  }
+
+  // "2026-12-14T07:58" -> "7:58" / "07:58"
+  function fmtIsoTime(s) {
+    var m = /T(\d\d):(\d\d)/.exec(s || "");
+    if (!m) { return "--"; }
+    var c = fmtClock(parseInt(m[1], 10), parseInt(m[2], 10));
+    return c.t + (c.ap ? " " + c.ap.toLowerCase() : "");
+  }
+
+  // ---------- fitting to the screen ----------
+  function fit() {
+    var w = window.innerWidth || document.documentElement.clientWidth || 600;
+    var h = window.innerHeight || document.documentElement.clientHeight || 800;
+    var base = Math.floor(Math.min(w / 20, h / 30));
+    if (base < 12) { base = 12; }
+    document.body.style.fontSize = base + "px";
+  }
+
+  // ---------- clock ----------
+  var lastClockText = "";
+  function renderClock() {
+    var d = localNow();
+    var c = fmtClock(d.getUTCHours(), d.getUTCMinutes());
+    var dateText = DAYS[d.getUTCDay()] + ", " + d.getUTCDate() + " " + MONTHS[d.getUTCMonth()];
+    var key = c.t + c.ap + dateText;
+    if (key === lastClockText) { return; } // avoid needless e-ink redraws
+    lastClockText = key;
+    $("time").innerHTML = esc(c.t) + (c.ap ? '<span class="ampm">' + c.ap + "</span>" : "");
+    $("date").innerHTML = esc(dateText);
+  }
+
+  function tick() {
+    renderClock();
+    var ms = 60000 - (Date.now() % 60000) + 250; // wake just after the minute turns
+    setTimeout(tick, ms);
+  }
+
+  // ---------- network ----------
+  function getJSON(url, ok, fail) {
+    var done = false;
+    var x = new XMLHttpRequest();
+    var timer = setTimeout(function () {
+      if (done) { return; }
+      done = true;
+      try { x.abort(); } catch (e) {}
+      fail("timed out");
+    }, 20000);
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4 || done) { return; }
+      done = true;
+      clearTimeout(timer);
+      if (x.status >= 200 && x.status < 300) {
+        var data;
+        try { data = JSON.parse(x.responseText); } catch (e) { fail("bad response"); return; }
+        ok(data);
+      } else {
+        fail(x.status ? "HTTP " + x.status : "no connection");
+      }
+    };
+    try {
+      x.open("GET", url, true);
+      x.send(null);
+    } catch (e) {
+      if (!done) { done = true; clearTimeout(timer); fail("request blocked"); }
+    }
+  }
+
+  // ---------- weather ----------
+  function showMessage(html) {
+    $("weather").innerHTML = '<div class="msg center">' + html + "</div>";
+  }
+
+  function scheduleWeather(minutes) {
+    if (weatherTimer) { clearTimeout(weatherTimer); }
+    weatherTimer = setTimeout(loadWeather, minutes * 60000);
+  }
+
+  function resolveLocation(done) {
+    if (!isNaN(cfg.lat) && !isNaN(cfg.lon)) { done(); return; }
+    var url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" +
+              encodeURIComponent(cfg.city);
+    getJSON(url, function (d) {
+      if (!d || !d.results || !d.results.length) {
+        showMessage("Could not find &ldquo;" + esc(cfg.city) + "&rdquo;.<br>Try <code>?lat=..&amp;lon=..</code> instead.");
+        return;
+      }
+      var r = d.results[0];
+      cfg.lat = r.latitude;
+      cfg.lon = r.longitude;
+      if (!placeLabel) { placeLabel = r.name + (r.country_code ? ", " + r.country_code : ""); }
+      done();
+    }, function (err) {
+      showMessage("Location lookup failed (" + esc(err) + ").<br>Retrying in 2 minutes.");
+      if (weatherTimer) { clearTimeout(weatherTimer); }
+      weatherTimer = setTimeout(function () { resolveLocation(done); }, 120000);
+    });
+  }
+
+  function loadWeather() {
+    var url = "https://api.open-meteo.com/v1/forecast" +
+      "?latitude=" + cfg.lat + "&longitude=" + cfg.lon +
+      "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m" +
+      "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset" +
+      "&timezone=auto&forecast_days=4" +
+      (cfg.fahrenheit ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "&wind_speed_unit=kmh");
+
+    getJSON(url, function (d) {
+      if (!d || !d.current || !d.daily) { onWeatherFail("incomplete data"); return; }
+      if (typeof d.utc_offset_seconds === "number") { utcOffsetMs = d.utc_offset_seconds * 1000; }
+      lastData = d;
+      lastOk = Date.now();
+      renderWeather();
+      renderClock();
+      scheduleWeather(cfg.refreshMin);
+    }, onWeatherFail);
+  }
+
+  function onWeatherFail(err) {
+    if (lastData) {
+      renderWeather();
+      $("foot").innerHTML = esc(footText() + " · update failed (" + err + "), retrying");
+    } else {
+      showMessage("Weather unavailable (" + esc(err) + ").<br>Retrying in 2 minutes.");
+    }
+    scheduleWeather(2);
+  }
+
+  function footText() {
+    if (!lastOk) { return ""; }
+    var t = new Date(lastOk + (utcOffsetMs || 0));
+    var c = fmtClock(t.getUTCHours(), t.getUTCMinutes());
+    var ageMin = Math.round((Date.now() - lastOk) / 60000);
+    return "Updated " + c.t + (c.ap ? " " + c.ap.toLowerCase() : "") + (ageMin > 60 ? " (stale)" : "");
+  }
+
+  function deg(v) { return Math.round(v) + "°"; }
+
+  function renderWeather() {
+    var d = lastData, cur = d.current, day = d.daily;
+    var windUnit = cfg.fahrenheit ? "mph" : "km/h";
+    var html = "";
+
+    if (placeLabel) { html += '<div class="place center">' + esc(placeLabel) + "</div>"; }
+
+    html += "<table><tr>" +
+      '<td class="temp">' + deg(cur.temperature_2m) + "</td>" +
+      "<td>" +
+        '<div class="cond">' + esc(WMO[cur.weather_code] || "—") + "</div>" +
+        '<div class="meta">Feels ' + deg(cur.apparent_temperature) +
+          " · Humidity " + Math.round(cur.relative_humidity_2m) + "%<br>" +
+          "Wind " + Math.round(cur.wind_speed_10m) + " " + windUnit +
+          " · Sun " + esc(fmtIsoTime(day.sunrise[0])) + "–" + esc(fmtIsoTime(day.sunset[0])) +
+        "</div>" +
+      "</td></tr></table>";
+
+    html += '<div class="rule"></div><table class="fc">';
+    var n = day.time.length;
+    for (var i = 0; i < n; i++) {
+      var p = /^(\d{4})-(\d\d)-(\d\d)/.exec(day.time[i]);
+      var label = i === 0 ? "Today" : (p ? DAYS_SHORT[new Date(Date.UTC(+p[1], +p[2] - 1, +p[3])).getUTCDay()] : "");
+      var pp = day.precipitation_probability_max ? day.precipitation_probability_max[i] : null;
+      html += "<tr" + (i === n - 1 ? ' class="last"' : "") + ">" +
+        '<td class="day">' + label + "</td>" +
+        "<td>" + esc(WMO[day.weather_code[i]] || "—") + "</td>" +
+        '<td class="pp">' + (pp === null || pp === undefined ? "" : Math.round(pp) + "%") + "</td>" +
+        '<td class="hl">' + deg(day.temperature_2m_max[i]) + " / " + deg(day.temperature_2m_min[i]) + "</td>" +
+        "</tr>";
+    }
+    html += "</table>";
+
+    $("weather").innerHTML = html;
+    $("foot").innerHTML = esc(footText());
+  }
+
+  // ---------- e-ink ghosting flash ----------
+  function flash() {
+    document.body.className = "invert";
+    setTimeout(function () { document.body.className = ""; }, 600);
+  }
+
+  // ---------- start ----------
+  fit();
+  window.onresize = function () { fit(); };
+  tick();
+
+  if (!cfg.city && (isNaN(cfg.lat) || isNaN(cfg.lon))) {
+    showMessage("Add your location to the address, e.g.<br><code>?city=London</code><br>or<br><code>?lat=51.51&amp;lon=-0.13&amp;name=Home</code><br><br>Options: <code>&amp;units=f</code> <code>&amp;clock=12</code>");
+  } else {
+    resolveLocation(loadWeather);
+  }
+
+  // Tap anywhere to refresh the weather now.
+  document.onclick = function () {
+    if (!isNaN(cfg.lat) && !isNaN(cfg.lon)) { loadWeather(); }
+  };
+
+  if (cfg.flashMin > 0) { setInterval(flash, cfg.flashMin * 60000); }
+})();
+</script>
+</body>
+</html>
