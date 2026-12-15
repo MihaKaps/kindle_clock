@@ -102,8 +102,10 @@
         if (c && typeof c === "object") { return c; }
       }
     } catch (e) {}
-    return {};
+    return null;
   })();
+  var CONFIG_LOADED = CONFIG !== null;
+  if (!CONFIG) { CONFIG = {}; }
 
   function param(key) {
     var q = window.location.search.replace(/^\?/, "").split("&");
@@ -350,7 +352,10 @@
         " | client " + de.clientWidth + "x" + de.clientHeight +
         " | screen " + (window.screen ? screen.width + "x" + screen.height : "?") +
         " | dpr " + (window.devicePixelRatio || 1) +
-        " | nudge " + nudgeX + "," + nudgeY;
+        " | nudge " + nudgeX + "," + nudgeY +
+        " | config " + (CONFIG_LOADED ? "loaded" : "not found") +
+        ' | version <span id="dbgbuild">' + (loadedBuild ? loadedBuild.slice(0, 7) : "?") + "</span>" +
+        '<br><span id="dbgsrc">' + esc(lastAttemptInfo || "") + "</span>";
     }
     if (rotation) {
       layoutW = h; layoutH = w;
@@ -435,24 +440,28 @@
   }
 
   // ---------- weather sources ----------
-  function fetchDirect(ok, fail) {
-    if (!hasLocation) { fail("no location set"); return; }
-    if (isNaN(cfg.lat) || isNaN(cfg.lon)) {
-      var g = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" +
-              encodeURIComponent(cfg.city);
-      getJSON(g, function (d) {
-        if (!d || !d.results || !d.results.length) { fail("place not found"); return; }
-        var r = d.results[0];
-        cfg.lat = r.latitude;
-        cfg.lon = r.longitude;
-        if (!placeLabel) { placeLabel = r.name; }
-        fetchDirect(ok, fail);
-      }, fail);
-      return;
-    }
-    getJSON("https://api.open-meteo.com/v1/forecast?latitude=" + cfg.lat + "&longitude=" + cfg.lon + FIELDS +
-            (cfg.fahrenheit ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "&wind_speed_unit=kmh"),
-            ok, fail);
+  // Direct from Open-Meteo. scheme "https" first; "http" as a fallback for old
+  // Kindle browsers that reject Open-Meteo's HTTPS certificate.
+  function fetchDirect(scheme) {
+    return function (ok, fail) {
+      if (!hasLocation) { fail("no location set"); return; }
+      if (isNaN(cfg.lat) || isNaN(cfg.lon)) {
+        var g = scheme + "://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" +
+                encodeURIComponent(cfg.city);
+        getJSON(g, function (d) {
+          if (!d || !d.results || !d.results.length) { fail("place not found"); return; }
+          var r = d.results[0];
+          cfg.lat = r.latitude;
+          cfg.lon = r.longitude;
+          if (!placeLabel) { placeLabel = r.name; }
+          fetchDirect(scheme)(ok, fail);
+        }, fail);
+        return;
+      }
+      getJSON(scheme + "://api.open-meteo.com/v1/forecast?latitude=" + cfg.lat + "&longitude=" + cfg.lon + FIELDS +
+              (cfg.fahrenheit ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "&wind_speed_unit=kmh"),
+              ok, fail);
+    };
   }
 
   function fetchFile(ok, fail) {
@@ -467,7 +476,12 @@
     getJSON("build.json?t=" + Date.now(), function (b) {
       var id = b && b.build ? String(b.build) : null;
       if (!id) { return; }
-      if (loadedBuild === null) { loadedBuild = id; return; }
+      if (loadedBuild === null) {
+        loadedBuild = id;
+        var vb = document.getElementById("dbgbuild");
+        if (vb) { vb.innerHTML = id.slice(0, 7); }
+        return;
+      }
       if (id !== loadedBuild) {
         // A new query string makes sure the new page is fetched, not a cached copy.
         var q = window.location.search.replace(/^\?/, "").replace(/(^|&)v=[^&]*/g, "").replace(/^&/, "");
@@ -481,20 +495,31 @@
     weatherTimer = setTimeout(loadWeather, minutes * 60000);
   }
 
+  // Every refresh tries the sources in this order, so a direct connection that
+  // failed once (e.g. Wi-Fi not ready yet) is tried again next time.
+  var SOURCES = { https: fetchDirect("https"), http: fetchDirect("http"), file: fetchFile };
+  var lastAttemptInfo = "";
+
   function loadWeather() {
     checkBuild();
     var order;
     if (cfg.source === "file") { order = ["file"]; }
-    else if (cfg.source === "direct") { order = ["direct"]; }
-    else { order = preferFile ? ["file", "direct"] : ["direct", "file"]; }
+    else if (cfg.source === "direct") { order = ["https", "http"]; }
+    else { order = ["https", "http", "file"]; }
     var errors = [];
 
     function attempt(i) {
-      if (i >= order.length) { onWeatherFail(errors.join("; ")); return; }
+      if (i >= order.length) {
+        lastAttemptInfo = "all failed: " + errors.join("; ");
+        showSourceInfo();
+        onWeatherFail(errors.join("; "));
+        return;
+      }
       var src = order[i];
-      (src === "direct" ? fetchDirect : fetchFile)(function (d) {
+      SOURCES[src](function (d) {
         if (!d || !d.current || !d.daily || !d.daily.time) { errors.push(src + ": incomplete data"); attempt(i + 1); return; }
-        if (cfg.source === "auto") { preferFile = (src === "file"); }
+        lastAttemptInfo = "weather from " + src + (errors.length ? " (failed first: " + errors.join("; ") + ")" : "");
+        showSourceInfo();
         accept(d, src);
       }, function (err) {
         errors.push(src + ": " + err);
@@ -502,6 +527,11 @@
       });
     }
     attempt(0);
+  }
+
+  function showSourceInfo() {
+    var el = document.getElementById("dbgsrc");
+    if (el) { el.innerHTML = esc(lastAttemptInfo); }
   }
 
   function accept(d, src) {
@@ -547,7 +577,7 @@
     var asOf = lastData.current.time;
     var age = (localNow().getTime() - isoToMs(asOf)) / 60000;
     return "Weather as of " + fmtIsoTime(asOf) +
-           (lastSource === "file" ? "" : "") +
+           (lastSource === "file" ? " (via GitHub)" : (lastSource === "http" ? " (direct, http)" : "")) +
            (age > 90 ? " · STALE" : "");
   }
 
