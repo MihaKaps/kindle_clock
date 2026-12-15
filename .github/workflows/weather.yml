@@ -1,4 +1,4 @@
-# Fetches the forecast every 30 minutes and publishes it as weather.json next to
+# Fetches the forecast every 10 minutes and publishes it as weather.json next to
 # index.html on GitHub Pages, so the Kindle never has to contact Open-Meteo itself.
 #
 # Setup: Settings > Pages > Build and deployment > Source: "GitHub Actions".
@@ -8,7 +8,7 @@ name: Update weather
 
 on:
   schedule:
-    - cron: "13,43 * * * *"   # twice an hour (UTC); GitHub may run it late under load
+    - cron: "3,13,23,33,43,53 * * * *"   # every 10 minutes; GitHub often runs scheduled jobs late
   workflow_dispatch:           # "Run workflow" button for a manual update
   push:
     branches: [main]
@@ -24,9 +24,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  LAT: "46.0569"
-  LON: "14.5058"
-  PLACE: "Ljubljana"    # label shown on the Kindle
+  LAT: "51.51"       # your latitude
+  LON: "-0.13"       # your longitude
+  PLACE: "London"    # label shown on the Kindle
   UNITS: "c"         # c = Celsius + km/h, f = Fahrenheit + mph
 
 jobs:
