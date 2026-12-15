@@ -1,11 +1,14 @@
 {
+  "lat": 46.0569,
+  "lon": 14.5058,
+  "name": "Ljubljana",
   "clock": 24,
   "rotate": "right",
   "x": 15,
   "y": 0,
   "w": 0,
   "h": 0,
-  "debug": 0,
+  "debug": 1,
   "flash": 60,
   "refresh": 15
 }
